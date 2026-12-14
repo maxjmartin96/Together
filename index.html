@@ -13,4 +13,64 @@ if(tab==='Calendar'){c.append(form([field('title','Event'),field('description','
 if(tab==='Alerts'){let a=card('Phone notifications','Install Together on your iPhone Home Screen, then enable notifications here. Automatic reminders are not configured yet.');a.append(btn('Enable notifications',async()=>{let os=await pushReady;if(!os)throw Error('Notification service unavailable');if(!user)throw Error('Sign in first');await os.Notifications.requestPermission();if(os.Notifications.permission)await os.User.PushSubscription.optIn();status(os.Notifications.permission?'Notification permission granted. Test delivery in OneSignal.':'Permission not granted. Check iPhone settings.')}),btn('Disable notifications',async()=>{let os=await pushReady;if(os)await os.User.PushSubscription.optOut();status('Notifications disabled on this device.')}));c.append(a)}
 if(tab==='Activity'){for(let x of await rows('activity'))c.append(card((people[x.member_id]||'System')+' · '+x.action,date(x.created_at)))}if(v===version)$('content').replaceChildren(c)}
 async function enter(session){if(!session)return;user=session.user;let members=await query(db.from('members').select('id,name'));people=Object.fromEntries(members.map(x=>[x.id,x.name]));if(!people[user.id]){await db.auth.signOut();throw Error('This account is not approved.')} $('login').hidden=true;$('app').hidden=false;$('greeting').textContent='Welcome home, '+people[user.id]+' ♡';await render();if(channel)await db.removeChannel(channel);channel=db.channel('household');for(let t of ['bills','notes','savings_goals','contributions','checklists','events','activity'])channel.on('postgres_changes',{event:'*',schema:'public',table:t},()=>{if(!document.activeElement?.closest('#content form'))act(render)});channel.subscribe();} $('login').onsubmit=e=>{e.preventDefault();act(async()=>{let d=new FormData(e.target);let {data,error}=await db.auth.signInWithPassword({email:d.get('email'),password:d.get('password')});if(error)throw Error(error.message);e.target.reset();await enter(data.session)})};$('logout').onclick=()=>act(async()=>{if(channel)await db.removeChannel(channel);let os=await pushReady;if(os){await os.User.PushSubscription.optOut();await os.logout()}await db.auth.signOut();location.reload()});document.addEventListener('visibilitychange',()=>{if(!document.hidden&&user)act(render)});act(async()=>{let {data}=await db.auth.getSession();await enter(data.session)});if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
-</script></html>
+/* Together notification connection */
+
+async function notifyPartner(type) {
+  try {
+    const { data, error } = await db.functions.invoke(
+      'send-notification',
+      { body: { type } }
+    );
+
+    if (error || !data?.success) {
+      throw error || new Error('Notification failed');
+    }
+  } catch (e) {
+    console.error(e);
+    status('Saved, but notification could not be sent.');
+  }
+}
+
+const originalEnter = enter;
+
+enter = async function(session) {
+  await originalEnter(session);
+
+  if (!session || !people[session.user.id]) return;
+
+  try {
+    const os = await pushReady;
+    if (os) await os.login(session.user.id);
+  } catch (e) {
+    console.error('Notification login failed', e);
+  }
+};
+
+const originalAdd = add;
+
+add = async function(t, v) {
+  await originalAdd(t, v);
+
+  const types = {
+    notes: 'note',
+    contributions: 'savings',
+    checklists: 'checklist',
+    events: 'calendar'
+  };
+
+  if (types[t]) {
+    await notifyPartner(types[t]);
+  }
+};
+
+const originalUpdate = update;
+
+update = async function(t, id, v) {
+  await originalUpdate(t, id, v);
+
+  if (t === 'bills' && v.paid === true) {
+    await notifyPartner('bill');
+  }
+};
+
+/* End notification connection */</script></html>
